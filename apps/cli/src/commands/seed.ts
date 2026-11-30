@@ -1,7 +1,7 @@
 import { deriveRoomKeys, wipeRoomKeys } from "@simpleim/crypto";
 import { createRoomPeerEngine } from "@simpleim/peer-core";
 import { CliApiClient } from "../api-client.ts";
-import type { ParsedCliCommand } from "../args.ts";
+import { CliUsageError, type ParsedCliCommand } from "../args.ts";
 import { CredentialStore } from "../credentials.ts";
 import { FsChunkStorageAdapter } from "../fs-chunk-storage.ts";
 import { StructuredLogger } from "../logger.ts";
@@ -15,6 +15,7 @@ import {
   createCliPalette,
   formatCliRoomFingerprint,
   formatShortId,
+  isTtyStream,
   shouldUseColor,
 } from "../terminal-io.ts";
 import { sanitizeTerminalSingleLine } from "../terminal-sanitize.ts";
@@ -69,6 +70,12 @@ export async function runSeedCommand(
   const store = new CredentialStore({ configDir: cmd.configDir, env: io.env });
   const creds = await requireValidCredentials(store, cmd.serverUrl, io.env);
 
+  if (cmd.json && !cmd.passphraseStdin && !isTtyStream(stdin)) {
+    throw new CliUsageError(
+      "Missing required option '--passphrase-stdin' in non-interactive --json mode.",
+    );
+  }
+
   const passphrase = await readPassphrase({
     fromStdin: cmd.passphraseStdin,
     stdin,
@@ -100,6 +107,7 @@ export async function runSeedCommand(
       userId: creds.user.id,
     });
   } catch (err) {
+    wipeRoomKeys(roomKeys);
     throw withNetworkServerHint(err, api.serverUrl);
   }
   const { peerId, keyPair, cert } = identity;

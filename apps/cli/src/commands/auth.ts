@@ -3,7 +3,12 @@ import {
   CliApiError,
   normalizeServerUrl,
 } from "../api-client.ts";
-import { DEFAULT_SERVER_URL, type ParsedCliCommand } from "../args.ts";
+import {
+  CliRuntimeError,
+  CliUsageError,
+  DEFAULT_SERVER_URL,
+  type ParsedCliCommand,
+} from "../args.ts";
 import { CredentialStore, type StoredCredentials } from "../credentials.ts";
 import { readSecret, readVisiblePrompt } from "../passphrase.ts";
 import { isTtyStream } from "../terminal-io.ts";
@@ -96,7 +101,8 @@ export function withNetworkServerHint(err: unknown, serverUrl: string): unknown 
 export function validateRegisterUsernameLocal(rawUsername: string): string {
   const normalized = rawUsername.trim().toLowerCase();
   if (!USERNAME_LOCAL_RE.test(normalized)) {
-    throw new Error(
+    throw new CliRuntimeError(
+      "invalid_username",
       "Invalid username: must be 3..24 characters using only lowercase letters, digits, '_' or '-'.",
     );
   }
@@ -110,12 +116,14 @@ export async function requireValidCredentials(
 ): Promise<StoredCredentials> {
   const creds = await store.load();
   if (!creds) {
-    throw new Error(
+    throw new CliRuntimeError(
+      "not_logged_in",
       `Not logged in (no credentials at ${store.filePath}). Run 'simpleim login' or 'simpleim register' first.`,
     );
   }
   if (creds.expiresAt <= Date.now()) {
-    throw new Error(
+    throw new CliRuntimeError(
+      "session_expired",
       "Saved session has expired. Run 'simpleim login' to authenticate again.",
     );
   }
@@ -125,7 +133,8 @@ export async function requireValidCredentials(
     env,
   );
   if (normalizeServerUrl(creds.serverUrl) !== targetUrl) {
-    throw new Error(
+    throw new CliRuntimeError(
+      "server_mismatch",
       `Stored credentials belong to ${creds.serverUrl}, not ${targetUrl}. Run 'simpleim login --server ${targetUrl}' first.`,
     );
   }
@@ -152,6 +161,19 @@ export async function runRegisterCommand(
   });
 
   const interactiveTty = !cmd.passwordStdin && isTtyStream(stdin);
+
+  if (cmd.json && !isTtyStream(stdin)) {
+    if (cmd.username === undefined) {
+      throw new CliUsageError(
+        "Missing required option '--username' in non-interactive --json mode.",
+      );
+    }
+    if (!cmd.passwordStdin) {
+      throw new CliUsageError(
+        "Missing required option '--password-stdin' in non-interactive --json mode.",
+      );
+    }
+  }
 
   const rawUsername =
     cmd.username ??
@@ -181,7 +203,8 @@ export async function runRegisterCommand(
     stderr,
   });
   if (password.length < MIN_PASSWORD_LEN || password.length > MAX_PASSWORD_LEN) {
-    throw new Error(
+    throw new CliRuntimeError(
+      "invalid_password",
       `Password must be between ${MIN_PASSWORD_LEN} and ${MAX_PASSWORD_LEN} characters.`,
     );
   }
@@ -194,7 +217,10 @@ export async function runRegisterCommand(
       stderr,
     });
     if (confirmed !== password) {
-      throw new Error("Passwords do not match. Registration cancelled.");
+      throw new CliRuntimeError(
+        "password_mismatch",
+        "Passwords do not match. Registration cancelled.",
+      );
     }
   }
 
@@ -251,6 +277,19 @@ export async function runLoginCommand(
     passwordStdin: cmd.passwordStdin,
     json: cmd.json,
   });
+
+  if (cmd.json && !isTtyStream(stdin)) {
+    if (cmd.username === undefined) {
+      throw new CliUsageError(
+        "Missing required option '--username' in non-interactive --json mode.",
+      );
+    }
+    if (!cmd.passwordStdin) {
+      throw new CliUsageError(
+        "Missing required option '--password-stdin' in non-interactive --json mode.",
+      );
+    }
+  }
 
   const username =
     cmd.username ??
@@ -314,7 +353,8 @@ export async function runLogoutCommand(
       io.env,
     );
     if (storedUrl !== targetUrl) {
-      throw new Error(
+      throw new CliRuntimeError(
+        "server_mismatch",
         `Stored credentials belong to ${storedUrl}, not ${targetUrl}. Omit --server / SIMPLEIM_SERVER_URL or pass --server ${storedUrl} to log out.`,
       );
     }

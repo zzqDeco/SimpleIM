@@ -37,6 +37,7 @@ import type { DataChannelPort, RoomPeerEngine } from "@simpleim/peer-core";
 import {
   CliApiClient,
   CliApiError,
+  CliRuntimeError,
   CliSecurityError,
   CliSignalingClient,
   CliUsageError,
@@ -3355,5 +3356,353 @@ describe("Issue #37 CLI P1/P2 Interactive UX", () => {
     expect(mismatchText).toContain("Display name (optional");
     expect(mismatchText).toContain("Confirm password:");
     expect(mismatchText).toContain("Passwords do not match");
+  });
+
+  test("emits parseable single-line JSON errors on stdout (empty stderr) in --json mode for all failure categories and includes codes on join --json runtime errors (Issue #45)", async () => {
+    const emptyConfigDir = await makeTempDir("json-err-empty");
+    const authedConfigDir = await makeTempDir("json-err-authed");
+    const workDir = await makeTempDir("json-err-work");
+
+    const runCaptured = async (
+      argv: string[],
+      opts: {
+        stdinText?: string;
+        env?: Record<string, string | undefined>;
+        fetchImpl?: typeof fetch;
+      } = {},
+    ) => {
+      const stdin = new PassThrough();
+      if (opts.stdinText !== undefined) {
+        stdin.end(opts.stdinText);
+      } else {
+        stdin.end();
+      }
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      let outText = "";
+      let errText = "";
+      stdout.on("data", (c) => {
+        outText += c.toString("utf8");
+      });
+      stderr.on("data", (c) => {
+        errText += c.toString("utf8");
+      });
+      const exitCode = await runCli(argv, {
+        stdin,
+        stdout,
+        stderr,
+        env: opts.env ?? {},
+        fetchImpl: opts.fetchImpl,
+      });
+      const lines = outText
+        .trim()
+        .split("\n")
+        .filter((l) => l.length > 0);
+      expect(
+        lines.length,
+        `expected single-line JSON stdout for ${argv.join(" ")}, got: ${JSON.stringify(outText)}`,
+      ).toBe(1);
+      const parsed = JSON.parse(lines[0]!) as Record<string, unknown>;
+      return { exitCode, parsed, outText, errText };
+    };
+
+    // 1. Not logged in (whoami / join / seed)
+    for (const argv of [
+      ["whoami", "--config-dir", emptyConfigDir, "--json"],
+      ["join", "--config-dir", emptyConfigDir, "--passphrase-stdin", "--json"],
+      ["seed", "--config-dir", emptyConfigDir, "--passphrase-stdin", "--json"],
+    ]) {
+      const res = await runCaptured(argv);
+      expect(res.exitCode).toBe(1);
+      expect(res.errText).toBe("");
+      expect(res.parsed.ok).toBe(false);
+      const err = res.parsed.error as { code: string; message: string };
+      expect(err.code).toBe("not_logged_in");
+      expect(err.message).toContain("Not logged in");
+    }
+
+    // 2. Unknown command & invalid CLI arguments (exit 2, empty stderr)
+    for (const argv of [
+      ["unknown_subcmd", "--json"],
+      ["login", "--download-dir", "./dl", "--json"],
+      ["whoami", "--json=true"],
+      ["login", "--config-dir", emptyConfigDir, "--json"],
+      ["login", "-u", "bob", "--config-dir", emptyConfigDir, "--json"],
+      ["register", "--config-dir", emptyConfigDir, "--json"],
+    ]) {
+      const res = await runCaptured(argv);
+      expect(res.exitCode).toBe(2);
+      expect(res.errText).toBe("");
+      expect(res.parsed.ok).toBe(false);
+      const err = res.parsed.error as { code: string; message: string };
+      expect(err.code).toBe("invalid_cli_arguments");
+      expect(err.message.length).toBeGreaterThan(0);
+    }
+
+    // 3. Plaintext secret flag rejection (--passphrase / --password) — exit 2, empty stderr, zero secret echo
+    {
+      const passRes = await runCaptured([
+        "join",
+        "--passphrase",
+        "TOP_SECRET_JSON_DO_NOT_ECHO",
+        "--json",
+      ]);
+      expect(passRes.exitCode).toBe(2);
+      expect(passRes.errText).toBe("");
+      expect(passRes.outText).not.toContain("TOP_SECRET_JSON_DO_NOT_ECHO");
+      expect(passRes.parsed.ok).toBe(false);
+      const err = passRes.parsed.error as { code: string; message: string };
+      expect(err.code).toBe("insecure_secret_flag");
+      expect(err.message).toContain("--passphrase-stdin");
+
+      const pwdRes = await runCaptured([
+        "login",
+        "-u",
+        "bob",
+        "--password",
+        "SECRET_PASS_DO_NOT_ECHO",
+        "--json",
+      ]);
+      expect(pwdRes.exitCode).toBe(2);
+      expect(pwdRes.errText).toBe("");
+      expect(pwdRes.outText).not.toContain("SECRET_PASS_DO_NOT_ECHO");
+      expect(pwdRes.parsed.ok).toBe(false);
+      expect((pwdRes.parsed.error as { code: string }).code).toBe(
+        "insecure_secret_flag",
+      );
+    }
+
+    // 4. Server unreachable (whoami with stored credentials + register) — exit 1, empty stderr, network_error
+    const store = new CredentialStore({ configDir: authedConfigDir });
+    await store.save({
+      serverUrl: "http://127.0.0.1:3999",
+      sessionToken: "ses_unreachable_test",
+      expiresAt: Date.now() + 60_000,
+      user: {
+        id: generatePrefixedId("usr"),
+        username: "bob",
+        displayName: "Bob",
+        createdAt: Date.now(),
+      },
+    });
+
+    const unreachableFetch = (async () => {
+      throw new Error("ECONNREFUSED");
+    }) as unknown as typeof fetch;
+
+    {
+      const whoNet = await runCaptured(
+        ["whoami", "--config-dir", authedConfigDir, "--json"],
+        { fetchImpl: unreachableFetch },
+      );
+      expect(whoNet.exitCode).toBe(1);
+      expect(whoNet.errText).toBe("");
+      expect(whoNet.parsed.ok).toBe(false);
+      const err = whoNet.parsed.error as { code: string; message: string };
+      expect(err.code).toBe("network_error");
+      expect(err.message).toContain("Could not connect to server");
+
+      const regNet = await runCaptured(
+        [
+          "register",
+          "--server",
+          "http://127.0.0.1:3999",
+          "-u",
+          "alice_json",
+          "--password-stdin",
+          "--config-dir",
+          emptyConfigDir,
+          "--json",
+        ],
+        { stdinText: "StrongPass!123\n", fetchImpl: unreachableFetch },
+      );
+      expect(regNet.exitCode).toBe(1);
+      expect(regNet.errText).toBe("");
+      expect(regNet.parsed.ok).toBe(false);
+      expect((regNet.parsed.error as { code: string }).code).toBe(
+        "network_error",
+      );
+
+      // Server API error preserves contract error code
+      const conflictRes = await runCaptured(
+        [
+          "register",
+          "--server",
+          "http://127.0.0.1:3999",
+          "-u",
+          "alice_taken",
+          "--password-stdin",
+          "--config-dir",
+          emptyConfigDir,
+          "--json",
+        ],
+        {
+          stdinText: "StrongPass!123\n",
+          fetchImpl: (async () =>
+            Response.json(
+              {
+                ok: false,
+                error: {
+                  code: "username_taken",
+                  message: "Username is already registered",
+                },
+              },
+              { status: 409 },
+            )) as unknown as typeof fetch,
+        },
+      );
+      expect(conflictRes.exitCode).toBe(1);
+      expect(conflictRes.errText).toBe("");
+      expect(conflictRes.parsed).toEqual({
+        ok: false,
+        error: {
+          code: "username_taken",
+          message: "Username is already registered",
+        },
+      });
+
+      // Server mismatch & non-interactive join missing --passphrase-stdin
+      const mismatchRes = await runCaptured([
+        "whoami",
+        "--server",
+        "http://127.0.0.1:4999",
+        "--config-dir",
+        authedConfigDir,
+        "--json",
+      ]);
+      expect(mismatchRes.exitCode).toBe(1);
+      expect(mismatchRes.errText).toBe("");
+      expect((mismatchRes.parsed.error as { code: string }).code).toBe(
+        "server_mismatch",
+      );
+
+      const joinMissingFlag = await runCaptured([
+        "join",
+        "--config-dir",
+        authedConfigDir,
+        "--json",
+      ]);
+      expect(joinMissingFlag.exitCode).toBe(2);
+      expect(joinMissingFlag.errText).toBe("");
+      expect((joinMissingFlag.parsed.error as { code: string }).code).toBe(
+        "invalid_cli_arguments",
+      );
+    }
+
+    // 5. Success JSON on version, help, and logout (empty stderr)
+    {
+      const ver = await runCaptured(["--version", "--json"]);
+      expect(ver.exitCode).toBe(0);
+      expect(ver.errText).toBe("");
+      expect(ver.parsed.ok).toBe(true);
+      expect(typeof ver.parsed.version).toBe("string");
+
+      const hlp = await runCaptured(["join", "--help", "--json"]);
+      expect(hlp.exitCode).toBe(0);
+      expect(hlp.errText).toBe("");
+      expect(hlp.parsed.ok).toBe(true);
+      expect(hlp.parsed.topic).toBe("join");
+      expect(String(hlp.parsed.text)).toContain("sanitize control");
+
+      const out = await runCaptured([
+        "logout",
+        "--config-dir",
+        emptyConfigDir,
+        "--json",
+      ]);
+      expect(out.exitCode).toBe(0);
+      expect(out.errText).toBe("");
+      expect(out.parsed).toEqual({ ok: true, cleared: false });
+    }
+
+    // 6. join --json runtime slash-command error events always include structured `code`
+    const chunkStorage = new FsChunkStorageAdapter({ downloadDir: workDir });
+    const sharedFiles = new LocalSharedFileRegistry();
+    const jsonEvents: Array<Record<string, unknown>> = [];
+    const jsonStdout = new PassThrough();
+    jsonStdout.on("data", (c) => {
+      for (const line of c.toString("utf8").split("\n").filter(Boolean)) {
+        jsonEvents.push(JSON.parse(line) as Record<string, unknown>);
+      }
+    });
+    const mockEngine = {
+      isCenterConnected: () => true,
+      getVerifiedPeers: () => [],
+      getMessages: () => [],
+      getFiles: () => [],
+      getTransferProgress: () => undefined,
+      sendChatMessage: async () => {
+        throw new Error("unused");
+      },
+      shareFile: async () => {
+        throw new Error("unused");
+      },
+      downloadFile: async () => {},
+      cancelDownload: async () => {},
+      retryChatMessage: async () => {},
+    } as unknown as RoomPeerEngine;
+
+    try {
+      for (const badLine of [
+        "/send",
+        "/get",
+        "/cancel",
+        "/reply",
+        "/reply onlyonearg",
+        "/notacommand",
+      ]) {
+        await executeJoinInputLine({
+          line: badLine,
+          engine: mockEngine,
+          chunkStorage,
+          sharedFiles,
+          stdout: jsonStdout,
+          cwd: workDir,
+          json: true,
+        });
+      }
+      expect(jsonEvents.map((e) => [e.type, e.code])).toEqual([
+        ["error", "invalid_command_arguments"],
+        ["error", "invalid_command_arguments"],
+        ["error", "invalid_command_arguments"],
+        ["error", "invalid_command_arguments"],
+        ["error", "invalid_command_arguments"],
+        ["error", "unknown_command"],
+      ]);
+
+      // Runtime lookup failures throw typed CliRuntimeError with structured codes
+      await expect(
+        executeJoinInputLine({
+          line: "/get 1",
+          engine: mockEngine,
+          chunkStorage,
+          sharedFiles,
+          stdout: jsonStdout,
+          cwd: workDir,
+          json: true,
+        }),
+      ).rejects.toMatchObject({
+        name: "CliRuntimeError",
+        code: "file_not_found",
+      });
+
+      await expect(
+        executeJoinInputLine({
+          line: "/reply last hello",
+          engine: mockEngine,
+          chunkStorage,
+          sharedFiles,
+          stdout: jsonStdout,
+          cwd: workDir,
+          json: true,
+        }),
+      ).rejects.toBeInstanceOf(CliRuntimeError);
+    } finally {
+      await sharedFiles.closeAll();
+      await chunkStorage.closeAll();
+    }
+
+    // 7. Global --help also notes control-character sanitization for NDJSON consumers
+    expect(formatHelpText()).toContain("sanitize control characters");
   });
 });

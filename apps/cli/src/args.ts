@@ -18,13 +18,55 @@ export class CliUsageError extends Error {
   }
 }
 
+export class CliRuntimeError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "CliRuntimeError";
+    this.code = code;
+  }
+}
+
+export function extractCliErrorCode(
+  err: unknown,
+  fallback = "cli_error",
+): string {
+  if (
+    err instanceof CliSecurityError ||
+    err instanceof CliUsageError ||
+    err instanceof CliRuntimeError
+  ) {
+    return err.code;
+  }
+  if (err !== null && typeof err === "object" && "code" in err) {
+    const raw = (err as { code?: unknown }).code;
+    if (typeof raw === "string" && raw.trim().length > 0) {
+      return raw.trim();
+    }
+  }
+  return fallback;
+}
+
+export function hasJsonFlag(argv: readonly string[]): boolean {
+  for (const token of argv) {
+    if (token === "--") break;
+    if (token === "--json" || token.startsWith("--json=")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export type ParsedCliCommand =
   | {
       command: "help";
       topic?: string;
+      json?: boolean;
     }
   | {
       command: "version";
+      json?: boolean;
     }
   | {
       command: "register";
@@ -216,17 +258,27 @@ export function parseCliArgs(
 
   const parsed = tokenizeArgv(argv);
 
+  const json = parsed.booleans.has("--json");
+
   if (parsed.booleans.has("--version") || parsed.positionals[0] === "version") {
-    return { command: "version" };
+    return { command: "version", ...(json ? { json: true } : {}) };
   }
 
   if (parsed.booleans.has("--help")) {
-    return { command: "help", topic: parsed.positionals[0] };
+    return {
+      command: "help",
+      topic: parsed.positionals[0],
+      ...(json ? { json: true } : {}),
+    };
   }
 
   const subcommand = parsed.positionals[0];
   if (!subcommand || subcommand === "help") {
-    return { command: "help", topic: parsed.positionals[1] };
+    return {
+      command: "help",
+      topic: parsed.positionals[1],
+      ...(json ? { json: true } : {}),
+    };
   }
 
   if (parsed.positionals.length > 1) {
@@ -237,7 +289,6 @@ export function parseCliArgs(
 
   const serverUrl = parsed.values.get("--server");
   const configDir = parsed.values.get("--config-dir");
-  const json = parsed.booleans.has("--json");
 
   switch (subcommand) {
     case "register": {
@@ -440,6 +491,11 @@ export function formatHelpText(topic?: string): string {
         "  /retry                       Retry pending offline-relay chat messages",
         "  /help                        Show in-room command reference",
         "  /leave, /quit                Disconnect from room and wipe room keys",
+        "",
+        "JSON / NDJSON Notes:",
+        "  In --json mode, errors are emitted as JSON to stdout and message/file fields",
+        "  preserve raw JSON-encoded strings. NDJSON consumers displaying values in a",
+        "  terminal must sanitize control/ANSI escape characters themselves.",
       ].join("\n");
 
     case "seed":
@@ -479,6 +535,8 @@ export function formatHelpText(topic?: string): string {
         "Defaults & Environment:",
         "  Downloads default to ./downloads (relative to current working directory).",
         "  Set NO_COLOR=1 to disable ANSI color output.",
+        "  In --json mode, both success and error responses are emitted as JSON to stdout;",
+        "  NDJSON consumers displaying join output in a terminal must sanitize control characters.",
         "",
         "Security Note:",
         "  Plaintext --passphrase / -p and --password flags are strictly forbidden to",

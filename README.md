@@ -69,6 +69,8 @@ For single-host production deployment with Docker Compose, automatic HTTPS Caddy
 
 > **Restricted Container / Sandbox Note (`apps/cli`)**: Direct WebRTC DataChannels require outbound UDP (or TCP/TLS TURN via `coturn` when UDP is blocked). In restricted Linux containers where `os.networkInterfaces()` (`getifaddrs`) is unavailable, `WeriftTransportFactory` automatically disables host NIC enumeration and `.local` mDNS multicast lookups, falling back cleanly to explicit host / STUN / TURN candidates without crashing.
 
+> **CLI `--json` / NDJSON Note**: All CLI subcommands support `--json`, emitting machine-readable single-line JSON (or NDJSON for `join` / `seed`) to `stdout` for both success and error responses. In `join --json`, message bodies and file names preserve raw JSON-encoded strings—NDJSON consumers displaying them in a terminal must sanitize control/ANSI escape characters themselves.
+
 ---
 
 ## System Architecture
