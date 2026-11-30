@@ -503,6 +503,7 @@
 }
 
 .ds-menu-item {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
@@ -876,7 +877,7 @@
   color: var(--text-primary);
 }
 
-/* Coarse-pointer touch targets: 40px visual minimum + 2px transparent hit expansion -> 44x44 */
+/* Coarse-pointer touch targets: 40px visual minimum + border-compensated hit expansion -> >= 44x44 */
 @media (pointer: coarse) {
   .ds-btn,
   .ds-icon-btn {
@@ -890,14 +891,18 @@
     height: var(--touch-visual-min);
   }
 
-  .ds-btn::after,
-  .ds-icon-btn::after {
-    content: "";
-    position: absolute;
-    inset: calc(-1 * var(--space-0-5));
-  }
-
   .ds-menu-item {
     min-height: var(--touch-visual-min);
+  }
+
+  .ds-btn::after,
+  .ds-icon-btn::after,
+  .ds-menu-item::after {
+    content: "";
+    position: absolute;
+    inset: calc(
+      (var(--touch-visual-min) - var(--touch-target-min)) / 2 -
+        var(--border-width)
+    );
   }
 }

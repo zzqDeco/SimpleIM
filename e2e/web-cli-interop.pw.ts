@@ -170,6 +170,302 @@ async function registerAndJoinRoomOnWeb(params: {
   );
 }
 
+/**
+ * Issue #45: Verify coarse-pointer touch targets are >= 44x44 using BOTH
+ * actual getComputedStyle(btn, "::after") dimensions AND real document.elementFromPoint
+ * outward hit-testing from the button center.
+ */
+async function auditCoarseTouchTargets(
+  page: Page,
+  selector: string,
+  label: string,
+  minCount = 1,
+): Promise<void> {
+  const result = await page.evaluate((sel) => {
+    const parsePx = (v: string): number => {
+      const n = Number.parseFloat(v);
+      return Number.isFinite(n) ? n : 0;
+    };
+    const isHit = (el: Element | null, btn: HTMLElement): boolean =>
+      el !== null && (el === btn || btn.contains(el));
+
+    const buttons = Array.from(document.querySelectorAll<HTMLElement>(sel)).filter(
+      (el) => {
+        const s = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return (
+          s.display !== "none" &&
+          s.visibility !== "hidden" &&
+          r.width > 0 &&
+          r.height > 0
+        );
+      },
+    );
+
+    const measured = buttons.map((btn) => {
+      const r = btn.getBoundingClientRect();
+      const after = getComputedStyle(btn, "::after");
+      const hasAfter =
+        after.content !== "none" && after.position === "absolute";
+      const afterW = hasAfter ? parsePx(after.width) : r.width;
+      const afterH = hasAfter ? parsePx(after.height) : r.height;
+
+      // Probe real hit area via document.elementFromPoint in 0.5px steps from center
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const step = 0.5;
+      const maxSteps = 800;
+
+      const probeAxis = (dx: number, dy: number): number => {
+        let count = 0;
+        for (let k = 1; k <= maxSteps; k++) {
+          const x = cx + dx * k * step;
+          const y = cy + dy * k * step;
+          if (
+            x < 0 ||
+            y < 0 ||
+            x >= window.innerWidth ||
+            y >= window.innerHeight
+          ) {
+            break;
+          }
+          if (isHit(document.elementFromPoint(x, y), btn)) {
+            count++;
+          } else {
+            break;
+          }
+        }
+        return count;
+      };
+
+      const centerHit = isHit(document.elementFromPoint(cx, cy), btn) ? 1 : 0;
+      const probeW =
+        (probeAxis(-1, 0) + centerHit + probeAxis(1, 0)) * step;
+      const probeH =
+        (probeAxis(0, -1) + centerHit + probeAxis(0, 1)) * step;
+
+      return {
+        testId: btn.getAttribute("data-testid") ?? btn.className,
+        visualW: Math.round(r.width * 10) / 10,
+        visualH: Math.round(r.height * 10) / 10,
+        afterW: Math.round(afterW * 10) / 10,
+        afterH: Math.round(afterH * 10) / 10,
+        probeW: Math.round(probeW * 10) / 10,
+        probeH: Math.round(probeH * 10) / 10,
+      };
+    });
+
+    return {
+      coarseMatches: window.matchMedia("(pointer: coarse)").matches,
+      buttons: measured,
+    };
+  }, selector);
+
+  expect(result.coarseMatches, `[${label}] pointer: coarse must match`).toBe(
+    true,
+  );
+  expect(
+    result.buttons.length,
+    `[${label}] expected at least ${minCount} visible buttons for '${selector}'`,
+  ).toBeGreaterThanOrEqual(minCount);
+
+  for (const b of result.buttons) {
+    expect(
+      b.visualW,
+      `[${label} ${b.testId}] visualW=${b.visualW} < 40`,
+    ).toBeGreaterThanOrEqual(40);
+    expect(
+      b.visualH,
+      `[${label} ${b.testId}] visualH=${b.visualH} < 40`,
+    ).toBeGreaterThanOrEqual(40);
+    expect(
+      b.afterW,
+      `[${label} ${b.testId}] ::after width=${b.afterW} < 44`,
+    ).toBeGreaterThanOrEqual(44);
+    expect(
+      b.afterH,
+      `[${label} ${b.testId}] ::after height=${b.afterH} < 44`,
+    ).toBeGreaterThanOrEqual(44);
+    expect(
+      b.probeW,
+      `[${label} ${b.testId}] elementFromPoint probeW=${b.probeW} < 44`,
+    ).toBeGreaterThanOrEqual(44);
+    expect(
+      b.probeH,
+      `[${label} ${b.testId}] elementFromPoint probeH=${b.probeH} < 44`,
+    ).toBeGreaterThanOrEqual(44);
+  }
+}
+
+/**
+ * Issue #45: In-browser rendered WCAG 2.1 AA contrast audit (>= 4.5:1)
+ * across every visible, non-disabled, non-decorative text element by
+ * compositing all translucent ancestor backgrounds up to the document root.
+ */
+async function auditRenderedContrast(page: Page, label: string): Promise<void> {
+  // Wait for any finite CSS transitions (e.g. 120ms theme-switch or hover opacity reveal) to settle
+  await page.evaluate(async () => {
+    const finite = document
+      .getAnimations()
+      .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity);
+    if (finite.length > 0) {
+      await Promise.all(finite.map((a) => a.finished.catch(() => {})));
+    }
+  });
+
+  const audit = await page.evaluate(() => {
+    type Rgba = [number, number, number, number];
+    const parseColor = (css: string): Rgba => {
+      const m = css.match(
+        /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
+      );
+      if (!m) return [0, 0, 0, 0];
+      return [
+        Number(m[1]),
+        Number(m[2]),
+        Number(m[3]),
+        m[4] !== undefined ? Number(m[4]) : 1,
+      ];
+    };
+    const composite = (
+      fg: Rgba,
+      bg: [number, number, number],
+    ): [number, number, number] => {
+      const a = fg[3];
+      return [
+        fg[0] * a + bg[0] * (1 - a),
+        fg[1] * a + bg[1] * (1 - a),
+        fg[2] * a + bg[2] * (1 - a),
+      ];
+    };
+    const lum = ([r, g, b]: [number, number, number]): number => {
+      const lin = (c: number) => {
+        const s = c / 255;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    };
+    const contrast = (
+      a: [number, number, number],
+      b: [number, number, number],
+    ): number => {
+      const l1 = lum(a);
+      const l2 = lum(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const rootBgRaw = parseColor(getComputedStyle(document.body).backgroundColor);
+    const rootBg: [number, number, number] =
+      rootBgRaw[3] > 0.99
+        ? [rootBgRaw[0], rootBgRaw[1], rootBgRaw[2]]
+        : document.documentElement.getAttribute("data-theme") === "light"
+          ? [250, 249, 246]
+          : [20, 20, 19];
+
+    const getEffectiveBg = (el: HTMLElement): [number, number, number] => {
+      const chain: Rgba[] = [];
+      let cur: HTMLElement | null = el;
+      while (cur) {
+        const bg = parseColor(getComputedStyle(cur).backgroundColor);
+        if (bg[3] > 0) chain.push(bg);
+        if (bg[3] >= 0.999) break;
+        cur = cur.parentElement;
+      }
+      let acc: [number, number, number] = rootBg;
+      for (let i = chain.length - 1; i >= 0; i--) {
+        acc = composite(chain[i]!, acc);
+      }
+      return acc;
+    };
+
+    const getEffectiveOpacity = (el: HTMLElement): number => {
+      let op = 1;
+      let cur: HTMLElement | null = el;
+      while (cur) {
+        op *= Number.parseFloat(getComputedStyle(cur).opacity) || 0;
+        if (op < 0.05) return op;
+        cur = cur.parentElement;
+      }
+      return op;
+    };
+
+    const violations: Array<{
+      selector: string;
+      text: string;
+      ratio: number;
+      fg: string;
+      bg: string;
+    }> = [];
+    let checked = 0;
+
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>("*"))) {
+      if (el.closest('[aria-hidden="true"], .sr-only, [inert]')) continue;
+      if (el.matches(":disabled") || el.closest(':disabled, [aria-disabled="true"]')) {
+        continue;
+      }
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      if (
+        rect.bottom <= 0 ||
+        rect.right <= 0 ||
+        rect.top >= window.innerHeight ||
+        rect.left >= window.innerWidth
+      ) {
+        continue;
+      }
+
+      const effOpacity = getEffectiveOpacity(el);
+      if (effOpacity < 0.05) continue;
+
+      const directText = Array.from(el.childNodes)
+        .filter((n) => n.nodeType === Node.TEXT_NODE)
+        .map((n) => (n.textContent ?? "").trim())
+        .join(" ")
+        .trim();
+      const isFormValue =
+        (el instanceof HTMLInputElement ||
+          el instanceof HTMLTextAreaElement ||
+          el instanceof HTMLSelectElement) &&
+        el.value.trim().length > 0;
+      if (!directText && !isFormValue) continue;
+
+      const bg = getEffectiveBg(el);
+      const fgRaw = parseColor(style.color);
+      const fg = composite([fgRaw[0], fgRaw[1], fgRaw[2], fgRaw[3] * effOpacity], bg);
+      const ratio = contrast(fg, bg);
+      checked++;
+
+      if (ratio < 4.5) {
+        violations.push({
+          selector:
+            el.getAttribute("data-testid") ??
+            `${el.tagName.toLowerCase()}.${String(el.className).trim().replace(/\s+/g, ".")}`,
+          text: (directText || (el as HTMLInputElement).value).slice(0, 40),
+          ratio: Math.round(ratio * 100) / 100,
+          fg: `rgb(${Math.round(fg[0])},${Math.round(fg[1])},${Math.round(fg[2])})`,
+          bg: `rgb(${Math.round(bg[0])},${Math.round(bg[1])},${Math.round(bg[2])})`,
+        });
+      }
+    }
+
+    return {
+      theme: document.documentElement.getAttribute("data-theme"),
+      checked,
+      violations,
+    };
+  });
+
+  expect(audit.checked, `[${label}] must audit visible text nodes`).toBeGreaterThan(
+    5,
+  );
+  expect(
+    audit.violations,
+    `[${label} (${audit.theme})] contrast violations (< 4.5:1): ${JSON.stringify(audit.violations)}`,
+  ).toEqual([]);
+}
+
 test.describe("Web (Chromium WebRTC + OPFS) <-> CLI (werift + Disk) Full-Stack E2E", () => {
   let harness: BunHarnessClient;
 
@@ -1265,14 +1561,28 @@ test.describe("Web (Chromium WebRTC + OPFS) <-> CLI (werift + Disk) Full-Stack E
     const page = await context.newPage();
 
     try {
-      await registerAndJoinRoomOnWeb({
-        page,
-        webOrigin: cluster.webOrigin,
-        username: "mobile_ios_user",
-        displayName: "iOS Tester",
-        password: "Password-IosTester-123!",
-        passphrase,
-      });
+      // Issue #45: audit real >= 44x44 touch hit targets on Auth topbar, Lobby topbar,
+      // Room topbar, composer dock, and open More menu (.ds-menu-item) under pointer: coarse
+      await page.goto(cluster.webOrigin);
+      await expect(page.getByTestId("auth-tab-register")).toBeVisible();
+      await auditCoarseTouchTargets(page, ".top-bar button", "Auth topbar", 1);
+
+      await page.getByTestId("auth-tab-register").click();
+      await page.getByTestId("auth-username").fill("mobile_ios_user");
+      await page.getByTestId("auth-display-name").fill("iOS Tester");
+      await page.getByTestId("auth-password").fill("Password-IosTester-123!");
+      await page.getByTestId("auth-submit").click();
+
+      await expect(page.getByTestId("room-passphrase")).toBeVisible();
+      await auditCoarseTouchTargets(page, ".top-bar button", "Lobby topbar", 1);
+
+      await page.getByTestId("room-passphrase").fill(passphrase);
+      await page.getByTestId("room-join-submit").click();
+      await expect(page.getByTestId("connection-badge")).toHaveAttribute(
+        "data-connection-state",
+        "connected",
+        { timeout: 25_000 },
+      );
 
       await expect(page.locator(".message-stream")).toContainText(
         "History entry #32:",
@@ -1312,46 +1622,33 @@ test.describe("Web (Chromium WebRTC + OPFS) <-> CLI (werift + Disk) Full-Stack E
       expect(initialLayout.streamMinHeight).toBe("0px");
       expect(initialLayout.inputFontSize).toBe("16px");
 
-      // Issue #41 touch hit-target (>= 44x44) & zero color emoji audit on mobile touch context
-      const touchAudit = await page.evaluate(() => {
-        const parsePx = (v: string): number => {
-          const n = Number.parseFloat(v);
-          return Number.isFinite(n) ? n : 0;
-        };
-        const measureHitTarget = (btn: HTMLElement) => {
-          const r = btn.getBoundingClientRect();
-          const after = getComputedStyle(btn, "::after");
-          const hasAfter =
-            after.content !== "none" && after.position === "absolute";
-          const expandTop = hasAfter ? Math.max(0, -parsePx(after.top)) : 0;
-          const expandBottom = hasAfter
-            ? Math.max(0, -parsePx(after.bottom))
-            : 0;
-          const expandLeft = hasAfter ? Math.max(0, -parsePx(after.left)) : 0;
-          const expandRight = hasAfter ? Math.max(0, -parsePx(after.right)) : 0;
-          return {
-            testId: btn.getAttribute("data-testid") ?? btn.className,
-            visualW: Math.round(r.width),
-            visualH: Math.round(r.height),
-            hitW: Math.round(r.width + expandLeft + expandRight),
-            hitH: Math.round(r.height + expandTop + expandBottom),
-          };
-        };
+      // Issue #41 + #45: real ::after + elementFromPoint >= 44x44 touch hit-target audit
+      await auditCoarseTouchTargets(
+        page,
+        ".top-bar button, .composer-dock button",
+        "Room topbar & composer",
+        5,
+      );
 
-        const targetButtons = Array.from(
-          document.querySelectorAll<HTMLElement>(
-            ".top-bar button, .composer-dock button",
-          ),
-        ).filter((el) => {
-          const s = getComputedStyle(el);
-          const r = el.getBoundingClientRect();
-          return s.display !== "none" && r.width > 0 && r.height > 0;
-        });
+      // Open More menu and audit .ds-menu-item real hit targets >= 44x44
+      await page.getByTestId("room-more-menu-toggle").click();
+      await expect(page.getByTestId("room-more-menu")).toBeVisible();
+      await auditCoarseTouchTargets(
+        page,
+        '[data-testid="room-more-menu"] .ds-menu-item',
+        "Room More menu items",
+        3,
+      );
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("room-more-menu")).toHaveCount(0);
 
+      // Audit long 32-char peer header row alignment, hidden runtime tag on <= 480px, and zero emojis
+      const headerAudit = await page.evaluate(() => {
         const msgHeader = document.querySelector(
           ".msg-entry:not(.msg-entry-compact) .msg-header",
         ) as HTMLElement | null;
         let replyOnSameRow = true;
+        let runtimeTagHidden = true;
         if (msgHeader) {
           const author = msgHeader.querySelector(
             ".msg-author-line",
@@ -1359,49 +1656,27 @@ test.describe("Web (Chromium WebRTC + OPFS) <-> CLI (werift + Disk) Full-Stack E
           const reply = msgHeader.querySelector(
             ".msg-reply-trigger",
           ) as HTMLElement | null;
+          const runtimeTag = msgHeader.querySelector(
+            ".msg-runtime-tag",
+          ) as HTMLElement | null;
           if (author && reply) {
             const ar = author.getBoundingClientRect();
             const rr = reply.getBoundingClientRect();
-            const authorCenterY = ar.top + ar.height / 2;
-            const replyCenterY = rr.top + rr.height / 2;
-            replyOnSameRow = Math.abs(authorCenterY - replyCenterY) <= 8;
+            replyOnSameRow =
+              Math.abs(ar.top + ar.height / 2 - (rr.top + rr.height / 2)) <= 8;
+          }
+          if (runtimeTag) {
+            runtimeTagHidden = getComputedStyle(runtimeTag).display === "none";
           }
         }
-
         const emojiMatches =
           (document.body.innerText ?? "").match(/\p{Extended_Pictographic}/gu) ??
           [];
-
-        return {
-          coarseMatches: window.matchMedia("(pointer: coarse)").matches,
-          buttons: targetButtons.map(measureHitTarget),
-          replyOnSameRow,
-          emojiMatches,
-        };
+        return { replyOnSameRow, runtimeTagHidden, emojiMatches };
       });
-
-      expect(touchAudit.coarseMatches).toBe(true);
-      expect(touchAudit.buttons.length).toBeGreaterThanOrEqual(5);
-      for (const b of touchAudit.buttons) {
-        expect(
-          b.visualW,
-          `[touch ${b.testId}] visualW=${b.visualW} < 40`,
-        ).toBeGreaterThanOrEqual(40);
-        expect(
-          b.visualH,
-          `[touch ${b.testId}] visualH=${b.visualH} < 40`,
-        ).toBeGreaterThanOrEqual(40);
-        expect(
-          b.hitW,
-          `[touch ${b.testId}] hitW=${b.hitW} < 44`,
-        ).toBeGreaterThanOrEqual(44);
-        expect(
-          b.hitH,
-          `[touch ${b.testId}] hitH=${b.hitH} < 44`,
-        ).toBeGreaterThanOrEqual(44);
-      }
-      expect(touchAudit.replyOnSameRow).toBe(true);
-      expect(touchAudit.emojiMatches).toEqual([]);
+      expect(headerAudit.replyOnSameRow).toBe(true);
+      expect(headerAudit.runtimeTagHidden).toBe(true);
+      expect(headerAudit.emojiMatches).toEqual([]);
 
       // Scroll all the way up to message #1 inside .message-stream
       await page.evaluate(() => {
@@ -1515,13 +1790,48 @@ test.describe("Web (Chromium WebRTC + OPFS) <-> CLI (werift + Disk) Full-Stack E
       const bubbleAlignment = await page.evaluate(() => {
         const peer = document.querySelector(".msg-entry-peer") as HTMLElement;
         const self = document.querySelector(".msg-entry-self") as HTMLElement;
+        const selfName = self.querySelector(".msg-author-name") as HTMLElement;
         return {
           peerLeft: Math.round(peer.getBoundingClientRect().left),
           selfRight: Math.round(self.getBoundingClientRect().right),
           peerRight: Math.round(peer.getBoundingClientRect().right),
+          selfNameTruncated: selfName.scrollWidth > selfName.clientWidth + 1,
         };
       });
       expect(bubbleAlignment.selfRight).toBeGreaterThan(bubbleAlignment.peerRight);
+      expect(
+        bubbleAlignment.selfNameTruncated,
+        "Self author name ('you') must never truncate on 390px viewport",
+      ).toBe(false);
+
+      // Briefly verify > 480px viewport (520x844): even with a 32-char peer display name,
+      // runtime tag ('CLI') renders completely unclipped (never sliced in half)
+      await page.setViewportSize({ width: 520, height: 844 });
+      await page.waitForTimeout(100);
+      const midWidthTagAudit = await page.evaluate(() => {
+        const headers = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            ".msg-entry:not(.msg-entry-compact) .msg-header",
+          ),
+        );
+        return headers.map((h) => {
+          const hr = h.getBoundingClientRect();
+          const tag = h.querySelector(".msg-runtime-tag") as HTMLElement | null;
+          if (!tag) return { visible: false, clipped: false };
+          const tr = tag.getBoundingClientRect();
+          return {
+            visible: tr.width > 0 && getComputedStyle(tag).display !== "none",
+            clipped:
+              tag.scrollWidth > tag.clientWidth + 1 ||
+              tr.right > hr.right + 1 ||
+              tr.left < hr.left - 1,
+          };
+        });
+      });
+      expect(midWidthTagAudit.length).toBeGreaterThan(0);
+      expect(midWidthTagAudit.every((t) => t.visible && !t.clipped)).toBe(true);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(100);
 
       await selfReplyEntry.getByTestId("msg-quote-jump").click();
       await expect(page.locator(".msg-entry").first()).toHaveAttribute(
@@ -1602,8 +1912,8 @@ test.describe("Web (Chromium WebRTC + OPFS) <-> CLI (werift + Disk) Full-Stack E
       await registerAndJoinRoomOnWeb({
         page: pageBob,
         webOrigin: cluster.webOrigin,
-        username: "resp_bob",
-        displayName: "Resp Bob",
+        username: "resp_bob_wonderland",
+        displayName: "Bob 研发负责人",
         password: "Password-RespBob-123!",
         passphrase: room1Passphrase,
       });
@@ -1654,6 +1964,45 @@ test.describe("Web (Chromium WebRTC + OPFS) <-> CLI (werift + Disk) Full-Stack E
       await expect(pageAlice.locator(".room-chip-title")).toContainText(
         "Secondary Ops",
       );
+
+      // Issue #45: In Room 2 (zero verified peers), Alice sends a self message so the
+      // relayed ("Cached" / "已暂存") semantic Tag renders directly inside .msg-entry-self,
+      // then audit real rendered WCAG AA contrast (>= 4.5:1) in BOTH dark & light themes
+      // including hovered interactive states.
+      await pageAlice
+        .getByTestId("chat-input")
+        .fill("Offline cached self message for contrast audit");
+      await pageAlice.getByTestId("chat-send").click();
+      await expect(
+        pageAlice.locator('.msg-entry-self[data-delivery-status="relayed"]'),
+      ).toBeVisible({ timeout: 15_000 });
+
+      await auditRenderedContrast(pageAlice, "Room 2 self-relayed (dark)");
+      // Open More menu & hover a menu item in dark theme
+      await pageAlice.getByTestId("room-more-menu-toggle").click();
+      await expect(pageAlice.getByTestId("room-more-menu")).toBeVisible();
+      await pageAlice.getByTestId("leave-room-button").hover();
+      await auditRenderedContrast(pageAlice, "Room 2 menu hovered (dark)");
+
+      // Switch to Light theme and re-audit rendered contrast + hovered states
+      await pageAlice.getByTestId("theme-mode-light").click();
+      await expect(pageAlice.locator("html")).toHaveAttribute("data-theme", "light");
+      await pageAlice.getByTestId("leave-room-button").hover();
+      await auditRenderedContrast(pageAlice, "Room 2 menu hovered (light)");
+      await pageAlice.keyboard.press("Escape");
+      await expect(pageAlice.getByTestId("room-more-menu")).toHaveCount(0);
+      await pageAlice
+        .getByTestId("room-list-rail")
+        .locator(".room-item", { hasText: "Production Incident War Room" })
+        .hover();
+      await auditRenderedContrast(pageAlice, "Room 2 self-relayed + hover (light)");
+
+      // Restore Dark theme for the remaining responsive assertions
+      await pageAlice.getByTestId("room-more-menu-toggle").click();
+      await pageAlice.getByTestId("theme-mode-dark").click();
+      await expect(pageAlice.locator("html")).toHaveAttribute("data-theme", "dark");
+      await pageAlice.keyboard.press("Escape");
+      await expect(pageAlice.getByTestId("room-more-menu")).toHaveCount(0);
 
       const room1Item = pageAlice
         .getByTestId("room-list-rail")
@@ -1711,6 +2060,19 @@ test.describe("Web (Chromium WebRTC + OPFS) <-> CLI (werift + Disk) Full-Stack E
       await expect(pageAlice.locator(".msg-entry-self")).toContainText(
         "Acknowledged from Alice on responsive audit!",
       );
+
+      // Issue #45: audit rendered contrast on Room 1 (with peer + self bubbles, hovered message
+      // revealing Reply button, and file card) in BOTH dark and light themes
+      await pageAlice.locator(".msg-entry-peer").first().hover();
+      await auditRenderedContrast(pageAlice, "Room 1 peer+self hovered (dark)");
+      await pageAlice.getByTestId("room-more-menu-toggle").click();
+      await pageAlice.getByTestId("theme-mode-light").click();
+      await pageAlice.keyboard.press("Escape");
+      await pageAlice.locator(".msg-entry-self").first().hover();
+      await auditRenderedContrast(pageAlice, "Room 1 peer+self hovered (light)");
+      await pageAlice.getByTestId("room-more-menu-toggle").click();
+      await pageAlice.getByTestId("theme-mode-dark").click();
+      await pageAlice.keyboard.press("Escape");
 
       // Audit all 6 target viewports required by Issue #37
       const viewports = [
@@ -1824,6 +2186,53 @@ test.describe("Web (Chromium WebRTC + OPFS) <-> CLI (werift + Disk) Full-Stack E
             ".composer-footer",
           ) as HTMLElement | null;
 
+          // Issue #45: audit author name truncation priority & runtime-tag integrity
+          const authorHeaders = Array.from(
+            document.querySelectorAll<HTMLElement>(
+              ".msg-entry:not(.msg-entry-compact) .msg-header",
+            ),
+          ).map((header) => {
+            const entry = header.closest(".msg-entry") as HTMLElement;
+            const isSelf = entry.classList.contains("msg-entry-self");
+            const nameEl = header.querySelector(".msg-author-name") as HTMLElement;
+            const authorLine = header.querySelector(
+              ".msg-author-line",
+            ) as HTMLElement;
+            const replyEl = header.querySelector(
+              ".msg-reply-trigger",
+            ) as HTMLElement | null;
+            const tagEl = header.querySelector(
+              ".msg-runtime-tag",
+            ) as HTMLElement | null;
+            const hr = header.getBoundingClientRect();
+            const ar = authorLine.getBoundingClientRect();
+            const rr = replyEl?.getBoundingClientRect();
+            const replyOnSameRow =
+              !rr ||
+              Math.abs(ar.top + ar.height / 2 - (rr.top + rr.height / 2)) <= 8;
+            let tagVisible = false;
+            let tagClipped = false;
+            if (tagEl) {
+              const ts = getComputedStyle(tagEl);
+              const tr = tagEl.getBoundingClientRect();
+              tagVisible = ts.display !== "none" && tr.width > 0;
+              if (tagVisible) {
+                tagClipped =
+                  tagEl.scrollWidth > tagEl.clientWidth + 1 ||
+                  tr.right > hr.right + 1 ||
+                  tr.left < hr.left - 1;
+              }
+            }
+            return {
+              isSelf,
+              nameText: nameEl.textContent?.trim() ?? "",
+              nameTruncated: nameEl.scrollWidth > nameEl.clientWidth + 1,
+              replyOnSameRow,
+              tagVisible,
+              tagClipped,
+            };
+          });
+
           return {
             viewportW: window.innerWidth,
             viewportH: window.innerHeight,
@@ -1846,6 +2255,7 @@ test.describe("Web (Chromium WebRTC + OPFS) <-> CLI (werift + Disk) Full-Stack E
             composerInnerRight: composerRect.right,
             composerInnerWidth: composerRect.width,
             footerDisplay: footer ? getComputedStyle(footer).display : "none",
+            authorHeaders,
           };
         });
 
@@ -1922,6 +2332,34 @@ test.describe("Web (Chromium WebRTC + OPFS) <-> CLI (werift + Disk) Full-Stack E
           expect(
             Math.abs(metrics.streamInnerRight - metrics.composerInnerRight),
           ).toBeLessThanOrEqual(2);
+        }
+
+        // 5b. Issue #45: author name truncation priority & runtime-tag integrity across viewports
+        expect(metrics.authorHeaders.length).toBeGreaterThanOrEqual(2);
+        for (const h of metrics.authorHeaders) {
+          expect(
+            h.nameTruncated,
+            `[${vp.name}] author name '${h.nameText}' must not truncate before @username yields`,
+          ).toBe(false);
+          expect(
+            h.replyOnSameRow,
+            `[${vp.name}] Reply wrapped off author header row for '${h.nameText}'`,
+          ).toBe(true);
+          if (vp.width <= 480) {
+            expect(
+              h.tagVisible,
+              `[${vp.name}] runtime tag should be hidden at <= 480px`,
+            ).toBe(false);
+          } else {
+            expect(
+              h.tagVisible,
+              `[${vp.name}] runtime tag should be visible at > 480px`,
+            ).toBe(true);
+            expect(
+              h.tagClipped,
+              `[${vp.name}] runtime tag was clipped for '${h.nameText}'`,
+            ).toBe(false);
+          }
         }
       }
 
