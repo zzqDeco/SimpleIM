@@ -8,7 +8,12 @@ import {
   type SwarmTransferProgress,
 } from "@simpleim/peer-core";
 import { CliApiClient } from "../api-client.ts";
-import type { ParsedCliCommand } from "../args.ts";
+import {
+  CliRuntimeError,
+  CliUsageError,
+  extractCliErrorCode,
+  type ParsedCliCommand,
+} from "../args.ts";
 import { CredentialStore } from "../credentials.ts";
 import { FsChunkStorageAdapter } from "../fs-chunk-storage.ts";
 import { readPassphrase } from "../passphrase.ts";
@@ -21,6 +26,7 @@ import {
   formatShortId,
   formatUniqueFileSelector,
   InteractiveJoinTerminal,
+  isTtyStream,
   parseCliFilePathInput,
 } from "../terminal-io.ts";
 import {
@@ -139,7 +145,8 @@ function resolveTargetManifest(
     const idx = Number.parseInt(trimmed, 10);
     const byIndex = files[idx - 1];
     if (!byIndex) {
-      throw new Error(
+      throw new CliRuntimeError(
+        "file_not_found",
         `No file at index ${idx} (${files.length} file(s) announced; run /files)`,
       );
     }
@@ -156,11 +163,13 @@ function resolveTargetManifest(
     return idMatches[0];
   }
   if (idMatches.length > 1) {
-    throw new Error(
+    throw new CliRuntimeError(
+      "ambiguous_file_id",
       `Ambiguous fileId '${sanitizeTerminalSingleLine(trimmed)}'; run /files for unique IDs or indices`,
     );
   }
-  throw new Error(
+  throw new CliRuntimeError(
+    "file_not_found",
     `Unknown file '${sanitizeTerminalSingleLine(trimmed)}'; run /files to list available files`,
   );
 }
@@ -171,7 +180,10 @@ function resolveTargetMessage(
 ): ChatMessageEnvelope {
   const trimmed = selector.trim();
   if (messages.length === 0) {
-    throw new Error("No messages in this room to reply to yet.");
+    throw new CliRuntimeError(
+      "message_not_found",
+      "No messages in this room to reply to yet.",
+    );
   }
   if (trimmed.toLowerCase() === "last") {
     return messages[messages.length - 1]!;
@@ -186,11 +198,13 @@ function resolveTargetMessage(
     return matches[0];
   }
   if (matches.length > 1) {
-    throw new Error(
+    throw new CliRuntimeError(
+      "ambiguous_message_id",
       `Ambiguous message ID '${sanitizeTerminalSingleLine(trimmed)}'`,
     );
   }
-  throw new Error(
+  throw new CliRuntimeError(
+    "message_not_found",
     `Unknown message '${sanitizeTerminalSingleLine(trimmed)}' (use a msgId prefix/suffix or 'last')`,
   );
 }
@@ -479,7 +493,11 @@ export async function executeJoinInputLine(params: {
     case "/send": {
       if (!rest) {
         if (json) {
-          emitJson({ type: "error", message: "Usage: /send <filepath>" });
+          emitJson({
+            type: "error",
+            code: "invalid_command_arguments",
+            message: "Usage: /send <filepath>",
+          });
         } else {
           stdout.write("Usage: /send <filepath>\n");
         }
@@ -491,10 +509,16 @@ export async function executeJoinInputLine(params: {
       try {
         st = await stat(targetPath);
       } catch (err) {
-        throw new Error(formatCliFsError(err, targetPath));
+        throw new CliRuntimeError(
+          "file_access_error",
+          formatCliFsError(err, targetPath),
+        );
       }
       if (!st.isFile()) {
-        throw new Error(`Not a regular file: ${targetPath}`);
+        throw new CliRuntimeError(
+          "not_a_regular_file",
+          `Not a regular file: ${targetPath}`,
+        );
       }
       const readChunk = sharedFiles.createChunkReader(targetPath);
       const manifest = await engine.shareFile({
@@ -579,7 +603,11 @@ export async function executeJoinInputLine(params: {
     case "/get": {
       if (!rest) {
         if (json) {
-          emitJson({ type: "error", message: "Usage: /get <fileId|index>" });
+          emitJson({
+            type: "error",
+            code: "invalid_command_arguments",
+            message: "Usage: /get <fileId|index>",
+          });
         } else {
           stdout.write("Usage: /get <fileId|index>\n");
         }
@@ -605,7 +633,11 @@ export async function executeJoinInputLine(params: {
     case "/cancel": {
       if (!rest) {
         if (json) {
-          emitJson({ type: "error", message: "Usage: /cancel <fileId|index>" });
+          emitJson({
+            type: "error",
+            code: "invalid_command_arguments",
+            message: "Usage: /cancel <fileId|index>",
+          });
         } else {
           stdout.write("Usage: /cancel <fileId|index>\n");
         }
@@ -623,6 +655,7 @@ export async function executeJoinInputLine(params: {
         if (json) {
           emitJson({
             type: "error",
+            code: "invalid_transfer_state",
             fileId: target.fileId,
             status,
             message: msg,
@@ -654,6 +687,7 @@ export async function executeJoinInputLine(params: {
         if (json) {
           emitJson({
             type: "error",
+            code: "invalid_command_arguments",
             message: "Usage: /reply <msgId|last> <message>",
           });
         } else {
@@ -667,6 +701,7 @@ export async function executeJoinInputLine(params: {
         if (json) {
           emitJson({
             type: "error",
+            code: "invalid_command_arguments",
             message: "Usage: /reply <msgId|last> <message>",
           });
         } else {
@@ -718,6 +753,7 @@ export async function executeJoinInputLine(params: {
       if (json) {
         emitJson({
           type: "error",
+          code: "unknown_command",
           message: `Unknown slash command '${sanitizeTerminalSingleLine(verb)}'`,
         });
       } else {
@@ -739,6 +775,12 @@ export async function runJoinCommand(
 
   const store = new CredentialStore({ configDir: cmd.configDir, env: io.env });
   const creds = await requireValidCredentials(store, cmd.serverUrl, io.env);
+
+  if (cmd.json && !cmd.passphraseStdin && !isTtyStream(stdin)) {
+    throw new CliUsageError(
+      "Missing required option '--passphrase-stdin' in non-interactive --json mode.",
+    );
+  }
 
   const passphrase = await readPassphrase({
     fromStdin: cmd.passphraseStdin,
@@ -791,6 +833,20 @@ export async function runJoinCommand(
     sessionToken: creds.sessionToken,
     peerId,
     maxSignalPayloadBytes: meta.limits.maxSignalPayloadBytes,
+    onProtocolError: (err) => {
+      if (cmd.json) {
+        writeJsonEvent({
+          type: "error",
+          code: extractCliErrorCode(err, "signaling_protocol_error"),
+          message: err.message,
+        });
+        return;
+      }
+      writeAsync(
+        `[signal] Protocol error: ${sanitizeTerminalSingleLine(err.message)}`,
+        "stderr",
+      );
+    },
   });
   const transportFactory = new WeriftTransportFactory({
     onNetworkDiagnostic: (diag) => {
@@ -993,7 +1049,11 @@ export async function runJoinCommand(
       },
       onError: (err) => {
         if (cmd.json) {
-          writeJsonEvent({ type: "error", message: err.message });
+          writeJsonEvent({
+            type: "error",
+            code: extractCliErrorCode(err, "engine_error"),
+            message: err.message,
+          });
           return;
         }
         const msg = `[error] ${sanitizeTerminalSingleLine(err.message)}`;
@@ -1064,15 +1124,20 @@ export async function runJoinCommand(
             },
           }),
         onLineError: (err) => {
-          const message = sanitizeTerminalSingleLine(
-            err instanceof Error ? err.message : String(err),
-          );
+          const rawMessage = err instanceof Error ? err.message : String(err);
           if (cmd.json) {
-            writeJsonEvent({ type: "error", message });
-          } else if (terminal) {
-            terminal.writeLine(`[command error] ${message}`, "stderr");
+            writeJsonEvent({
+              type: "error",
+              code: extractCliErrorCode(err, "command_error"),
+              message: rawMessage,
+            });
           } else {
-            stderr.write(`[command error] ${message}\n`);
+            const message = sanitizeTerminalSingleLine(rawMessage);
+            if (terminal) {
+              terminal.writeLine(`[command error] ${message}`, "stderr");
+            } else {
+              stderr.write(`[command error] ${message}\n`);
+            }
           }
         },
         onExit: () => finish(),

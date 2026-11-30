@@ -8,6 +8,7 @@ import {
 } from "@simpleim/contracts";
 import { bytesToUtf8, utf8ToBytes } from "@simpleim/crypto";
 import type { SignalingClientPort } from "@simpleim/peer-core";
+import { CliRuntimeError } from "./args.ts";
 
 export interface WebSocketLike {
   readonly readyState: number;
@@ -147,7 +148,10 @@ export class CliSignalingClient implements SignalingClientPort {
       );
     }
     if (!this.ws || this.ws.readyState !== WS_READY_STATE_OPEN) {
-      throw new Error("Signaling WebSocket is not connected");
+      throw new CliRuntimeError(
+        "signaling_disconnected",
+        "Signaling WebSocket is not connected",
+      );
     }
     this.ws.send(serialized);
   }
@@ -245,7 +249,12 @@ export class CliSignalingClient implements SignalingClientPort {
         if (!settled) {
           settled = true;
           if (isInitialConnect) {
-            reject(new Error("Failed to establish signaling WebSocket connection"));
+            reject(
+              new CliRuntimeError(
+                "signaling_connect_failed",
+                "Failed to establish signaling WebSocket connection",
+              ),
+            );
             return;
           }
           resolve();

@@ -1,4 +1,5 @@
 import { StringDecoder } from "node:string_decoder";
+import { CliRuntimeError } from "./args.ts";
 
 export interface ReadSecretOptions {
   fromStdin: boolean;
@@ -180,7 +181,12 @@ async function readHiddenInteractiveLine(
               if (!settled) {
                 settled = true;
                 cleanup();
-                reject(new Error("Input aborted by user (SIGINT)"));
+                reject(
+                  new CliRuntimeError(
+                    "input_aborted",
+                    "Input aborted by user (SIGINT)",
+                  ),
+                );
               }
               return;
             }
@@ -188,7 +194,9 @@ async function readHiddenInteractiveLine(
               if (!settled) {
                 settled = true;
                 cleanup();
-                reject(new Error("Input closed (EOF)"));
+                reject(
+                  new CliRuntimeError("input_eof", "Input closed (EOF)"),
+                );
               }
               return;
             }
@@ -258,7 +266,10 @@ export async function readSecret(options: ReadSecretOptions): Promise<string> {
     : await readHiddenInteractiveLine(stdin, stderr, promptText);
 
   if (!options.allowEmpty && raw.length === 0) {
-    throw new Error("Secret input must not be empty");
+    throw new CliRuntimeError(
+      "empty_secret_input",
+      "Secret input must not be empty",
+    );
   }
   return raw;
 }

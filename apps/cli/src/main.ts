@@ -2,7 +2,9 @@
 import {
   CliSecurityError,
   CliUsageError,
+  extractCliErrorCode,
   formatHelpText,
+  hasJsonFlag,
   parseCliArgs,
 } from "./args.ts";
 import {
@@ -25,16 +27,33 @@ export async function runCli(
 ): Promise<number> {
   const stdout = io.stdout ?? process.stdout;
   const stderr = io.stderr ?? process.stderr;
+  const jsonMode = hasJsonFlag(argv);
 
   try {
     const cmd = parseCliArgs(argv);
 
     switch (cmd.command) {
       case "help":
-        stdout.write(`${formatHelpText(cmd.topic)}\n`);
+        if (cmd.json) {
+          stdout.write(
+            `${JSON.stringify({
+              ok: true,
+              topic: cmd.topic ?? null,
+              text: formatHelpText(cmd.topic),
+            })}\n`,
+          );
+        } else {
+          stdout.write(`${formatHelpText(cmd.topic)}\n`);
+        }
         return 0;
       case "version":
-        stdout.write(`simpleim ${CLI_VERSION}\n`);
+        if (cmd.json) {
+          stdout.write(
+            `${JSON.stringify({ ok: true, version: CLI_VERSION })}\n`,
+          );
+        } else {
+          stdout.write(`simpleim ${CLI_VERSION}\n`);
+        }
         return 0;
       case "register":
         await runRegisterCommand(cmd, io);
@@ -56,17 +75,27 @@ export async function runCli(
         return 0;
     }
   } catch (err) {
+    const exitCode =
+      err instanceof CliSecurityError || err instanceof CliUsageError ? 2 : 1;
+    const message = err instanceof Error ? err.message : String(err);
+
+    if (jsonMode) {
+      const code = extractCliErrorCode(err, "cli_error");
+      stdout.write(
+        `${JSON.stringify({ ok: false, error: { code, message } })}\n`,
+      );
+      return exitCode;
+    }
+
     if (err instanceof CliSecurityError) {
-      stderr.write(`Security Error: ${err.message}\n`);
+      stderr.write(`Security Error: ${message}\n`);
       return 2;
     }
     if (err instanceof CliUsageError) {
-      stderr.write(`Usage Error: ${err.message}\n`);
+      stderr.write(`Usage Error: ${message}\n`);
       return 2;
     }
-    stderr.write(
-      `Error: ${err instanceof Error ? err.message : String(err)}\n`,
-    );
+    stderr.write(`Error: ${message}\n`);
     return 1;
   }
 }

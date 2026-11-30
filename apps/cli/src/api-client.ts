@@ -23,6 +23,7 @@ import {
   type Ed25519KeyPair,
 } from "@simpleim/crypto";
 import type { BlindRelayClientPort } from "@simpleim/peer-core";
+import { CliRuntimeError } from "./args.ts";
 
 export class CliApiError extends Error {
   readonly code: ErrorCode | "network_error" | "invalid_response";
@@ -45,10 +46,14 @@ export function normalizeServerUrl(rawUrl: string): string {
   try {
     parsed = new URL(rawUrl.trim());
   } catch {
-    throw new Error(`Invalid server URL: ${rawUrl}`);
+    throw new CliRuntimeError(
+      "invalid_server_url",
+      `Invalid server URL: ${rawUrl}`,
+    );
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(
+    throw new CliRuntimeError(
+      "invalid_server_url",
       `Server URL must use http:// or https:// (received ${parsed.protocol})`,
     );
   }
