@@ -668,6 +668,15 @@ body.room-viewport-locked {
   border-color: var(--accent-border);
 }
 
+/* Keep semantic status tags >= 4.5:1 inside tinted self bubbles by using opaque --bg-panel surface */
+.msg-entry-self .ds-tag-accent,
+.msg-entry-self .ds-tag-success,
+.msg-entry-self .ds-tag-warning,
+.msg-entry-self .ds-tag-danger,
+.msg-entry-self .ds-tag-info {
+  background: var(--bg-panel);
+}
+
 .msg-entry-expanded {
   border-color: var(--border-default);
 }
@@ -682,7 +691,7 @@ body.room-viewport-locked {
 }
 
 .msg-author-line {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--space-1-5);
   font-size: var(--font-size-sm);
@@ -692,12 +701,14 @@ body.room-viewport-locked {
 }
 
 .msg-sigil-self {
+  flex-shrink: 0;
   color: var(--accent);
   font-weight: var(--font-weight-bold);
   user-select: none;
 }
 
 .msg-author-name {
+  flex: 0 1 auto;
   font-weight: var(--font-weight-bold);
   color: var(--text-primary);
   min-width: 0;
@@ -707,18 +718,17 @@ body.room-viewport-locked {
 }
 
 .msg-author-meta {
+  flex: 0 1000 auto;
+  min-width: 0;
   color: var(--text-muted);
   font-size: var(--font-size-xs);
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex-shrink: 1;
 }
 
-.msg-author-meta .ds-byline {
-  flex-wrap: nowrap;
-  min-width: 0;
+.msg-runtime-tag {
+  flex: 0 0 auto;
 }
 
 .msg-tools {
@@ -1449,6 +1459,12 @@ body.room-viewport-locked {
   .room-chip-title {
     max-width: min(170px, 42vw);
     padding: var(--space-0-5) var(--space-1-5);
+  }
+}
+
+@media (max-width: 480px) {
+  .msg-runtime-tag {
+    display: none;
   }
 }
 

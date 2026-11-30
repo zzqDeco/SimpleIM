@@ -16,7 +16,6 @@ import type {
 import {
   BrandMark,
   Button,
-  Byline,
   StatusDot,
   Subline,
   Tag,
@@ -744,11 +743,11 @@ export function MessageTranscript({
                         )}
 
                         <span className="msg-author-meta">
-                          <Byline>
-                            <span>@{item.authorUsername}</span>
-                            <Tag tone="neutral">{item.runtimeTag}</Tag>
-                          </Byline>
+                          @{item.authorUsername}
                         </span>
+                        <Tag tone="neutral" className="msg-runtime-tag">
+                          {item.runtimeTag}
+                        </Tag>
                       </div>
 
                       <div className="msg-tools">
@@ -927,11 +926,11 @@ export function MessageTranscript({
                           )}
 
                           <span className="msg-author-meta">
-                            <Byline>
-                              <span>@{vm.authorUsername}</span>
-                              <Tag tone="neutral">{vm.runtimeTag}</Tag>
-                            </Byline>
+                            @{vm.authorUsername}
                           </span>
+                          <Tag tone="neutral" className="msg-runtime-tag">
+                            {vm.runtimeTag}
+                          </Tag>
                         </div>
 
                         <div className="msg-tools">

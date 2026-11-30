@@ -276,10 +276,14 @@
 }
 
 .preview-touch-sim .ds-btn::after,
-.preview-touch-sim .ds-icon-btn::after {
+.preview-touch-sim .ds-icon-btn::after,
+.preview-touch-sim .ds-menu-item::after {
   content: "";
   position: absolute;
-  inset: calc(-1 * var(--space-0-5));
+  inset: calc(
+    (var(--touch-visual-min) - var(--touch-target-min)) / 2 -
+      var(--border-width)
+  );
   border: 1px dashed var(--accent-border);
   border-radius: var(--radius-sm);
   pointer-events: none;

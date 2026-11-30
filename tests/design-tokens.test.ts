@@ -279,6 +279,7 @@ describe("Design System Token Compliance & WCAG AA Contrast (Issue #41)", () => 
       "--bg-canvas",
       "--bg-panel",
       "--bg-elevated",
+      "--bg-hover",
       "--bg-input",
       "--bg-user-msg",
     ] as const;
@@ -299,6 +300,7 @@ describe("Design System Token Compliance & WCAG AA Contrast (Issue #41)", () => 
       ["--status-success", "--status-success-soft"],
       ["--status-warning", "--status-warning-soft"],
       ["--status-danger", "--status-danger-soft"],
+      ["--interactive", "--interactive-soft"],
     ];
 
     const softHostSurfaces = [
@@ -307,6 +309,40 @@ describe("Design System Token Compliance & WCAG AA Contrast (Issue #41)", () => 
       "--bg-elevated",
       "--bg-input",
     ] as const;
+
+    // Issue #45: semantic tags inside self bubbles (--bg-user-msg) must override translucent *-soft
+    // backgrounds with opaque --bg-panel so every tone stays >= 4.5:1 in both themes.
+    const workspaceCss = stripCssComments(
+      readFileSync(join(STYLES_DIR, "workspace.css"), "utf8"),
+    );
+    const selfTagRule = extractThemeBlock(
+      workspaceCss,
+      /\.msg-entry-self\s+\.ds-tag-accent[\s\S]*?\.msg-entry-self\s+\.ds-tag-info/,
+    );
+    expect(selfTagRule).toMatch(/background\s*:\s*var\(--bg-panel\)/);
+    for (const tone of ["accent", "success", "warning", "danger", "info"]) {
+      expect(
+        workspaceCss,
+        `workspace.css must override .msg-entry-self .ds-tag-${tone} to opaque --bg-panel`,
+      ).toContain(`.msg-entry-self .ds-tag-${tone}`);
+    }
+
+    // Issue #45: coarse-pointer ::after hit-target expansion must compensate for --border-width
+    const dsCss = stripCssComments(
+      readFileSync(join(STYLES_DIR, "design-system.css"), "utf8"),
+    );
+    expect(dsCss).toMatch(
+      /var\(--touch-visual-min\)\s*-\s*var\(--touch-target-min\)[\s\S]*var\(--border-width\)/,
+    );
+
+    const selfBubbleTagPairs: readonly (readonly [string, string])[] = [
+      ["--text-secondary", "--bg-elevated"], // neutral tag
+      ["--accent-text", "--bg-panel"],
+      ["--status-success", "--bg-panel"],
+      ["--status-warning", "--bg-panel"],
+      ["--status-danger", "--bg-panel"],
+      ["--interactive", "--bg-panel"],
+    ];
 
     for (const [themeName, vars] of [
       ["dark", darkVars],
@@ -357,6 +393,35 @@ describe("Design System Token Compliance & WCAG AA Contrast (Issue #41)", () => 
             `${themeName} ${fgToken} on ${softBgToken} over ${hostBg} = ${ratio.toFixed(2)}:1 (< 4.5:1)`,
           ).toBeGreaterThanOrEqual(4.5);
         }
+      }
+
+      // Tags rendered inside self message bubbles (--bg-user-msg host -> opaque --bg-panel / --bg-elevated)
+      for (const [fgToken, tagBgToken] of selfBubbleTagPairs) {
+        const ratio = contrastRatio(
+          parseHexRgb(vars[fgToken]!),
+          parseHexRgb(vars[tagBgToken]!),
+        );
+        expect(
+          ratio,
+          `${themeName} self-bubble tag ${fgToken} on ${tagBgToken} (inside --bg-user-msg) = ${ratio.toFixed(2)}:1 (< 4.5:1)`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+
+      // Active room item surface (--accent-soft over --bg-panel) with primary/secondary/muted text
+      const activeRoomBg = compositeRgbaOverHex(
+        vars["--accent-soft"]!,
+        vars["--bg-panel"]!,
+      );
+      for (const fgToken of [
+        "--text-primary",
+        "--text-secondary",
+        "--text-muted",
+      ] as const) {
+        const ratio = contrastRatio(parseHexRgb(vars[fgToken]!), activeRoomBg);
+        expect(
+          ratio,
+          `${themeName} active room ${fgToken} on --accent-soft over --bg-panel = ${ratio.toFixed(2)}:1 (< 4.5:1)`,
+        ).toBeGreaterThanOrEqual(4.5);
       }
     }
   });

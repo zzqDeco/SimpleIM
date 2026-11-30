@@ -114,7 +114,7 @@ const TEXT_CONTRAST_SPECS: readonly TextContrastSpec[] = [
     darkHex: "#f2f1ed",
     darkMinRatio: "12.05:1",
     lightHex: "#141413",
-    lightMinRatio: "15.75:1",
+    lightMinRatio: "14.92:1",
   },
   {
     token: "--text-secondary",
@@ -122,15 +122,15 @@ const TEXT_CONTRAST_SPECS: readonly TextContrastSpec[] = [
     darkHex: "#c7c5bd",
     darkMinRatio: "7.88:1",
     lightHex: "#3d3c38",
-    lightMinRatio: "9.43:1",
+    lightMinRatio: "8.94:1",
   },
   {
     token: "--text-muted",
     sampleClass: "preview-text-muted",
     darkHex: "#98968f",
     darkMinRatio: "4.60:1",
-    lightHex: "#6c6a63",
-    lightMinRatio: "4.62:1",
+    lightHex: "#67655e",
+    lightMinRatio: "4.72:1",
   },
   {
     token: "--accent-text",
@@ -138,15 +138,15 @@ const TEXT_CONTRAST_SPECS: readonly TextContrastSpec[] = [
     darkHex: "#dc886c",
     darkMinRatio: "5.05:1",
     lightHex: "#a04b2e",
-    lightMinRatio: "5.07:1",
+    lightMinRatio: "4.80:1",
   },
   {
     token: "--interactive",
     sampleClass: "preview-text-interactive",
     darkHex: "#9da8fb",
     darkMinRatio: "6.11:1",
-    lightHex: "#4558ef",
-    lightMinRatio: "4.60:1",
+    lightHex: "#3c4de0",
+    lightMinRatio: "5.10:1",
   },
   {
     token: "--status-success",
@@ -154,7 +154,7 @@ const TEXT_CONTRAST_SPECS: readonly TextContrastSpec[] = [
     darkHex: "#4eba65",
     darkMinRatio: "5.54:1",
     lightHex: "#297135",
-    lightMinRatio: "5.10:1",
+    lightMinRatio: "4.84:1",
   },
   {
     token: "--status-warning",
@@ -162,7 +162,7 @@ const TEXT_CONTRAST_SPECS: readonly TextContrastSpec[] = [
     darkHex: "#f5b82e",
     darkMinRatio: "7.64:1",
     lightHex: "#815d1a",
-    lightMinRatio: "5.10:1",
+    lightMinRatio: "4.84:1",
   },
   {
     token: "--status-danger",
@@ -170,7 +170,7 @@ const TEXT_CONTRAST_SPECS: readonly TextContrastSpec[] = [
     darkHex: "#ff6b80",
     darkMinRatio: "4.97:1",
     lightHex: "#ab2b3f",
-    lightMinRatio: "5.70:1",
+    lightMinRatio: "5.40:1",
   },
 ];
 

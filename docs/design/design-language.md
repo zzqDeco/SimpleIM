@@ -13,7 +13,7 @@ All visual tokens live in [`apps/web/src/styles/tokens.css`](../../apps/web/src/
 3. **WCAG AA Accessibility by Construction**: Every body-text token, interactive link, semantic status color, soft-tinted badge, and primary button fill meets `>= 4.5:1` contrast in both Dark and Light themes. Purely decorative separators (`·`, reply connector) use `--text-decorative` and are strictly restricted to whitelisted non-text selectors.
 4. **Zero-FOUC Single-Source Themes**: Dark theme is the `:root` baseline; Light theme is defined **once** under `:root[data-theme="light"]` and activated pre-paint by the external CSP-safe script [`apps/web/public/theme-init.js`](../../apps/web/public/theme-init.js) without writing to `localStorage`.
 5. **Cross-Platform Icon Consistency**: All UI icons render through `<Icon>` using a vendored subset of Lucide SVG paths (zero npm dependencies, `currentColor`, `1.75px` stroke). Color emojis (`\p{Extended_Pictographic}`) are prohibited in UI chrome and locale dictionaries.
-6. **Responsive & Touch-First Discipline**: Unified single-row `AppTopBar` + `AccountMenu` across Auth, Lobby, and Room screens (`<= 44px` desktop, `<= 52px` touch, `<= 10%` viewport height); coarse-pointer touch targets expand to `>= 44×44` (`40px` visual minimum + `-2px` `::after` hit area); motion honors `prefers-reduced-motion: reduce`.
+6. **Responsive & Touch-First Discipline**: Unified single-row `AppTopBar` + `AccountMenu` across Auth, Lobby, and Room screens (`<= 44px` desktop, `<= 52px` touch, `<= 10%` viewport height); coarse-pointer touch targets expand to `>= 44×44` (`40px` visual minimum + border-compensated `::after` hit expansion `calc((var(--touch-visual-min) - var(--touch-target-min)) / 2 - var(--border-width))`); motion honors `prefers-reduced-motion: reduce`.
 
 ---
 
@@ -77,33 +77,35 @@ All visual tokens live in [`apps/web/src/styles/tokens.css`](../../apps/web/src/
 | `--duration-slow` | `240ms` | Quote-jump message highlight (`0ms` reduced) |
 | `--duration-spin` | `900ms` | `Icon spin` loader animation (`0ms` reduced) |
 | `--ease-standard` | `cubic-bezier(0.2, 0, 0, 1)` | Standard deceleration easing |
+| `--border-width` | `1px` | Standard hairline border width (used in coarse-pointer `::after` hit-target compensation) |
 | `--touch-visual-min` | `40px` | Visual minimum button size under `@media (pointer: coarse)` |
-| `--touch-target-min` | `44px` | Effective touch hit target (`40px` + `::after` `-2px` inset) |
+| `--touch-target-min` | `44px` | Effective touch hit target (`40px` border-box + `::after` border-compensated inset = `44×44`) |
 
 ### 2.4 Color Palette & WCAG AA Contrast (`>= 4.5:1`)
 
-Surfaces evaluated: `--bg-canvas`, `--bg-panel`, `--bg-elevated`, `--bg-input`, `--bg-user-msg` (plus `*-soft` overlays composited over container surfaces).
+Surfaces evaluated: `--bg-canvas`, `--bg-panel`, `--bg-elevated`, `--bg-hover`, `--bg-input`, `--bg-user-msg` (plus `*-soft` overlays composited over container surfaces; semantic `<Tag>` pills inside `.msg-entry-self` use opaque `--bg-panel` with semantic borders so every tone remains `>= 4.5:1` inside `--bg-user-msg`).
 
 | Token | Dark Value | Dark Min Ratio | Light Value | Light Min Ratio | Role |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `--bg-canvas` | `#141413` | — | `#faf9f6` | — | Primary app canvas |
 | `--bg-panel` | `#1c1c1a` | — | `#ffffff` | — | Topbar, side rails, dialogs, peer bubble |
 | `--bg-elevated` | `#242422` | — | `#f3f1ec` | — | Secondary buttons, cards, chips, menu items |
+| `--bg-hover` | `#2c2c29` | — | `#eae7df` | — | Hover surface for interactive items |
 | `--bg-input` | `#181817` | — | `#ffffff` | — | TextField & composer input surface |
 | `--bg-user-msg` | `#2e2e2b` | — | `#efede7` | — | Self message bubble |
-| `--text-primary` | `#f2f1ed` | `12.05:1` | `#141413` | `15.75:1` | Primary text & headings |
-| `--text-secondary` | `#c7c5bd` | `7.88:1` | `#3d3c38` | `9.43:1` | Secondary labels & controls |
-| `--text-muted` | `#98968f` | `4.60:1` | `#6c6a63` | `4.62:1` | Timestamps, hints, placeholders, subtitles |
+| `--text-primary` | `#f2f1ed` | `12.05:1` | `#141413` | `14.92:1` | Primary text & headings |
+| `--text-secondary` | `#c7c5bd` | `7.88:1` | `#3d3c38` | `8.94:1` | Secondary labels & controls |
+| `--text-muted` | `#98968f` | `4.60:1` | `#67655e` | `4.72:1` | Timestamps, hints, placeholders, subtitles |
 | `--text-decorative` | `#6b6962` | Decorative only | `#96938b` | Decorative only | Non-text separators only (`.ds-byline-sep`, `.ds-subline-glyph`) |
 | `--text-inverse` | `#141413` | `5.85:1` on fill | `#ffffff` | `4.61:1` on fill | Text on `--accent-fill` / `--accent-fill-hover` |
 | `--accent` | `#d77757` | Brand / border | `#c96442` | Brand / border | `BrandMark`, focus borders, progress bar |
-| `--accent-text` | `#dc886c` | `5.05:1` | `#a04b2e` | `5.07:1` | Inline code, active tags, jump-to-latest, ext badges |
+| `--accent-text` | `#dc886c` | `5.05:1` | `#a04b2e` | `4.80:1` | Inline code, active tags, jump-to-latest, ext badges |
 | `--accent-fill` | `#d77757` | `5.85:1` | `#bc5736` | `4.61:1` | Primary button & unread count badge background |
 | `--accent-fill-hover` | `#e58b6d` | `7.24:1` | `#a44c2f` | `5.75:1` | Primary button hover background |
-| `--interactive` | `#9da8fb` | `6.11:1` | `#4558ef` | `4.60:1` | Links & info status |
-| `--status-success` | `#4eba65` | `5.54:1` | `#297135` | `5.10:1` | Online, cached, seeding |
-| `--status-warning` | `#f5b82e` | `7.64:1` | `#815d1a` | `5.10:1` | P2P detached / security alerts |
-| `--status-danger` | `#ff6b80` | `4.97:1` | `#ab2b3f` | `5.70:1` | Errors, retries, destructive confirmations |
+| `--interactive` | `#9da8fb` | `6.11:1` | `#3c4de0` | `5.10:1` | Links & info status |
+| `--status-success` | `#4eba65` | `5.54:1` | `#297135` | `4.84:1` | Online, cached, seeding |
+| `--status-warning` | `#f5b82e` | `7.64:1` | `#815d1a` | `4.84:1` | P2P detached / security alerts |
+| `--status-danger` | `#ff6b80` | `4.97:1` | `#ab2b3f` | `5.40:1` | Errors, retries, destructive confirmations |
 
 ---
 
